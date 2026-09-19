@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -279,5 +280,82 @@ func TestShellyVerificationStopsWhenRetryIsCancelled(t *testing.T) {
 	_, err := providerSet.run(ctx, stepConfig{Driver: "shelly-gen2", DeviceID: "plug", Action: "verify-on"})
 	if !errors.Is(err, context.Canceled) || calls != 1 {
 		t.Fatalf("error = %v, calls = %d", err, calls)
+	}
+}
+
+type shellyTestTransport func(*http.Request) (*http.Response, error)
+
+func (f shellyTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestShellyReadRetriesButMutationDoesNot(t *testing.T) {
+	for _, method := range []string{"Switch.GetStatus", "Switch.Set"} {
+		t.Run(method, func(t *testing.T) {
+			attempts := 0
+			client := &shellyClient{baseURL: "http://shelly", client: &http.Client{Transport: shellyTestTransport(func(r *http.Request) (*http.Response, error) {
+				attempts++
+				deadline, ok := r.Context().Deadline()
+				if !ok || time.Until(deadline) > 3*time.Second {
+					t.Error("missing per-request deadline")
+				}
+				if attempts == 1 {
+					return nil, context.DeadlineExceeded
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":1,"result":{}}`)), Header: make(http.Header)}, nil
+			})}}
+			var result map[string]any
+			err := client.callRPC(context.Background(), method, nil, &result)
+			if method == "Switch.GetStatus" {
+				if err != nil || attempts != 2 {
+					t.Fatalf("read attempts=%d err=%v", attempts, err)
+				}
+			} else if err == nil || attempts != 1 {
+				t.Fatalf("mutation attempts=%d err=%v", attempts, err)
+			}
+		})
+	}
+}
+
+func TestShellyReadRetryLimits(t *testing.T) {
+	for _, mode := range []string{"exhausted", "parent-canceled", "invalid-response"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			attempts := 0
+			client := &shellyClient{baseURL: "http://shelly", client: &http.Client{Transport: shellyTestTransport(func(r *http.Request) (*http.Response, error) {
+				attempts++
+				if mode == "parent-canceled" {
+					cancel()
+				}
+				if mode == "invalid-response" {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`invalid`)), Header: make(http.Header)}, nil
+				}
+				return nil, context.DeadlineExceeded
+			})}}
+			var result map[string]any
+			err := client.callRPC(ctx, "Switch.GetStatus", nil, &result)
+			want := 1
+			if mode == "exhausted" {
+				want = 3
+			}
+			if err == nil || attempts != want {
+				t.Fatalf("attempts=%d want=%d err=%v", attempts, want, err)
+			}
+		})
+	}
+}
+
+func TestShellyReadHonorsParentDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	attempts := 0
+	client := &shellyClient{baseURL: "http://shelly", client: &http.Client{Transport: shellyTestTransport(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}}
+	var result map[string]any
+	err := client.callRPC(ctx, "Switch.GetStatus", nil, &result)
+	if !errors.Is(err, context.DeadlineExceeded) || attempts != 1 {
+		t.Fatalf("attempts=%d err=%v", attempts, err)
 	}
 }

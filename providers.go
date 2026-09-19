@@ -9,8 +9,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -337,7 +340,32 @@ func (c *shellyClient) readStatus(ctx context.Context) (shellySwitchStatus, erro
 	return status, nil
 }
 
+// Only read-only RPCs are retried. A timed-out mutation may already have applied.
 func (c *shellyClient) callRPC(ctx context.Context, method string, params any, result any) error {
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		started := time.Now()
+		attemptContext, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := c.sendRPC(attemptContext, method, params, result)
+		cancel()
+		log.Printf("shelly method=%s component=%d attempt=%d elapsed_ms=%d success=%t parent_expired=%t", method, c.componentID, attempt, time.Since(started).Milliseconds(), err == nil, ctx.Err() != nil)
+		if err == nil {
+			return nil
+		}
+		var networkError net.Error
+		retryable := errors.As(err, &networkError) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		if method != "Switch.GetStatus" || attempt >= 3 || !retryable || ctx.Err() != nil {
+			return fmt.Errorf("Shelly %s attempt %d: %w", method, attempt, err)
+		}
+		if err := sleepContext(ctx, 250*time.Millisecond); err != nil {
+			return err
+		}
+	}
+}
+
+func (c *shellyClient) sendRPC(ctx context.Context, method string, params any, result any) error {
 	body, err := json.Marshal(struct {
 		ID     int    `json:"id"`
 		Method string `json:"method"`

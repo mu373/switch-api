@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 )
 
@@ -82,6 +83,7 @@ func (c *printerController) readState(ctx context.Context) (printerObservation, 
 			observation.DeviceState = probedState
 		}
 	}
+	log.Printf("printer=%s observation supply=%s device=%s supply_ok=%t probe_ok=%t", c.id, observation.SupplyState, observation.DeviceState, supplyErr == nil, probeErr == nil)
 	return observation, errors.Join(supplyErr, probeErr)
 }
 
@@ -95,7 +97,12 @@ func (c *printerController) readStatus(ctx context.Context) (switchStatus, error
 }
 
 func (c *printerController) setPower(ctx context.Context, requested switchState) (actionResult, error) {
+	started := time.Now()
+	log.Printf("printer=%s operation=%s started startup_timeout=%s", c.id, requested, c.settings.startupTimeout)
 	result := actionResult{Status: "completed", RequestedState: requested, Steps: []stepResult{}}
+	defer func() {
+		log.Printf("printer=%s operation=%s status=%s elapsed_ms=%d supply=%s device=%s", c.id, requested, result.Status, time.Since(started).Milliseconds(), result.SupplyState, result.DeviceState)
+	}()
 	operationContext := ctx
 	if deadline, ok := ctx.Deadline(); ok {
 		var cancel context.CancelFunc
@@ -128,6 +135,7 @@ func (c *printerController) recordOperation(result *actionResult, action string,
 		step.Message = err.Error()
 	}
 	result.Steps = append(result.Steps, step)
+	log.Printf("printer=%s step=%s status=%s", c.id, action, step.Status)
 }
 
 func (c *printerController) turnOn(parent context.Context, result *actionResult) error {
@@ -186,6 +194,11 @@ func (c *printerController) turnOn(parent context.Context, result *actionResult)
 }
 
 func (c *printerController) waitForOn(ctx context.Context, deadline time.Time) (printerObservation, error) {
+	started := time.Now()
+	log.Printf("printer=%s wait-on started budget=%s", c.id, deadline.Sub(c.now()))
+	defer func() {
+		log.Printf("printer=%s wait-on elapsed_ms=%d parent_expired=%t", c.id, time.Since(started).Milliseconds(), ctx.Err() != nil)
+	}()
 	for {
 		if err := ctx.Err(); err != nil {
 			return printerObservation{}, err

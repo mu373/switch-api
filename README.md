@@ -291,3 +291,18 @@ sudo systemctl enable --now switch-api
 ## License
 
 MIT License
+
+### Printer timeout diagnostics
+
+Shelly RPC attempts have a 3-second timeout within the existing operation deadline.
+Read-only `Switch.GetStatus` calls retry transport failures up to 3 total attempts,
+with 250 ms between attempts. Relay writes and SwitchBot button commands are never
+automatically repeated by this policy. Invalid responses and device errors fail
+without this transport retry. The printer startup budget remains 60 seconds in
+the local deployment; retries do not extend it or the reserved cleanup budget.
+
+Logs record RPC method, component, attempt, elapsed time, and whether the parent
+operation expired. Printer logs include step outcomes, observations of supply/body
+state, wait durations, and the final operation duration/state. Credentials and RPC
+payloads are not logged. An OFF state after failure can be the result of cleanup;
+use the preceding observations and failed step to identify the original failure.
