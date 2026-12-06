@@ -354,15 +354,18 @@ func (c *shellyClient) callRPC(ctx context.Context, method string, params any, r
 		if err == nil {
 			return nil
 		}
-		var networkError net.Error
-		retryable := errors.As(err, &networkError) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
-		if method != "Switch.GetStatus" || attempt >= 3 || !retryable || ctx.Err() != nil {
+		if method != "Switch.GetStatus" || attempt >= 3 || !shellyTransportError(err) || ctx.Err() != nil {
 			return fmt.Errorf("Shelly %s attempt %d: %w", method, attempt, err)
 		}
 		if err := sleepContext(ctx, 250*time.Millisecond); err != nil {
 			return err
 		}
 	}
+}
+
+func shellyTransportError(err error) bool {
+	var networkError net.Error
+	return errors.As(err, &networkError) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func (c *shellyClient) sendRPC(ctx context.Context, method string, params any, result any) error {

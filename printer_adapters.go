@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"math"
 	"time"
 )
@@ -13,11 +15,28 @@ type shellySupply struct {
 }
 
 func (s *shellySupply) setSupply(ctx context.Context, output bool) error {
-	if err := s.client.set(ctx, output); err != nil {
-		return err
+	for attempt := 1; ; attempt++ {
+		err := s.client.set(ctx, output)
+		if err == nil {
+			_, err = s.providers.verifyShellyOutput(ctx, s.client, output)
+			return err
+		}
+		if ctx.Err() != nil || !shellyTransportError(err) {
+			return err
+		}
+		// The relay can switch even when its acknowledgement is lost.
+		state, readErr := s.readSupply(ctx)
+		if readErr != nil {
+			return errors.Join(err, readErr)
+		}
+		log.Printf("shelly component=%d set_attempt=%d requested=%t observed=%t after transport error", s.client.componentID, attempt, output, state.Output)
+		if state.Output == output {
+			return nil
+		}
+		if attempt == 2 {
+			return fmt.Errorf("Shelly output remained %t after retry: %w", state.Output, err)
+		}
 	}
-	_, err := s.providers.verifyShellyOutput(ctx, s.client, output)
-	return err
 }
 
 func (s *shellySupply) readSupply(ctx context.Context) (supplyObservation, error) {

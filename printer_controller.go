@@ -262,7 +262,12 @@ func (c *printerController) waitForShutdown(ctx context.Context) error {
 
 func (c *printerController) cutSupply(parent context.Context, result *actionResult) error {
 	// Cleanup remains scoped to this printer even when the caller disconnects.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), supplyCleanupTimeout)
+	budget := supplyCleanupTimeout
+	if deadline, ok := parent.Deadline(); ok {
+		// Use spare action time for slow relay reads while preserving the cleanup reserve.
+		budget = min(30*time.Second, max(budget, time.Until(deadline)))
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), budget)
 	defer cancel()
 	err := c.supply.setSupply(ctx, false)
 	c.recordOperation(result, "supply-off", err)

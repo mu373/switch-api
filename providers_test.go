@@ -359,3 +359,65 @@ func TestShellyReadHonorsParentDeadline(t *testing.T) {
 		t.Fatalf("attempts=%d err=%v", attempts, err)
 	}
 }
+
+func TestPrinterRelayRecoversAfterLostAcknowledgement(t *testing.T) {
+	const (
+		on    = `{"id":1,"result":{"id":0,"output":true}}`
+		off   = `{"id":1,"result":{"id":0,"output":false}}`
+		ack   = `{"id":1,"result":{"was_on":true}}`
+		fault = `{"id":1,"result":{"id":0,"output":true,"errors":["overtemp"]}}`
+	)
+	for _, tc := range []struct {
+		name    string
+		output  bool
+		methods string
+		replies []string // An empty reply simulates a lost acknowledgement.
+		wantErr bool
+	}{
+		{"on already applied", true, "SG", []string{"", on}, false},
+		{"off already applied", false, "SG", []string{"", off}, false},
+		{"retry after confirmed on", false, "SGSG", []string{"", on, ack, off}, false},
+		{"second acknowledgement lost", false, "SGSG", []string{"", on, "", off}, false},
+		{"still on after retry", false, "SGSG", []string{"", on, "", on}, true},
+		{"state unreadable", false, "SG", []string{"", "{}"}, true},
+		{"relay fault", false, "SG", []string{"", fault}, true},
+		{"invalid acknowledgement", false, "S", []string{"{}"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			transport := shellyTestTransport(func(r *http.Request) (*http.Response, error) {
+				var req struct {
+					Method string
+					Params struct{ On *bool }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Fatal(err)
+				}
+				if calls >= len(tc.replies) {
+					t.Fatalf("unexpected extra %s", req.Method)
+				}
+				switch tc.methods[calls] {
+				case 'S':
+					if req.Method != "Switch.Set" || req.Params.On == nil || *req.Params.On != tc.output {
+						t.Fatalf("unexpected write %+v", req)
+					}
+				case 'G':
+					if req.Method != "Switch.GetStatus" {
+						t.Fatalf("expected read, got %s", req.Method)
+					}
+				}
+				reply := tc.replies[calls]
+				calls++
+				if reply == "" {
+					return nil, context.DeadlineExceeded
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
+			})
+			supply := &shellySupply{client: &shellyClient{baseURL: "http://plug", client: &http.Client{Transport: transport}}, providers: &providers{sleep: sleepContext}}
+			err := supply.setSupply(context.Background(), tc.output)
+			if (err != nil) != tc.wantErr || calls != len(tc.replies) {
+				t.Fatalf("got error %v after %d requests", err, calls)
+			}
+		})
+	}
+}

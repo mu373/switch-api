@@ -71,8 +71,9 @@ power detection is not print readiness, job submission, or completion tracking.
 
 OFF presses the body button only after two ON observations, waits up to
 `shutdown_wait` (ending early after two OFF observations), then cuts and verifies
-supply. Failed startup also cuts supply. Cleanup has a reserved ten-second budget
-and continues after caller cancellation; hardware or network failure can still
+supply. Failed startup also cuts supply. Cleanup reserves ten seconds and can use
+up to thirty seconds when the action deadline has time to spare. It runs independently
+of caller cancellation. Hardware or network failure can still
 prevent a confirmed cutoff. Original errors remain errors even after successful
 cleanup. SwitchBot commands have a twenty-second budget and are never retried.
 A network outage together with zero measured watts remains indistinguishable
@@ -296,10 +297,11 @@ MIT License
 
 Shelly RPC attempts have a 3-second timeout within the existing operation deadline.
 Read-only `Switch.GetStatus` calls retry transport failures up to 3 total attempts,
-with 250 ms between attempts. Relay writes and SwitchBot button commands are never
-automatically repeated by this policy. Invalid responses and device errors fail
-without this transport retry. The printer startup budget remains 60 seconds in
-the local deployment; retries do not extend it or the reserved cleanup budget.
+with 250 ms between attempts. If a printer relay write loses its acknowledgement,
+the controller reads the relay output. A matching output confirms success. A
+healthy relay reporting the opposite output permits one more explicit ON or OFF
+command. An unreadable or faulty relay ends recovery with an error. SwitchBot
+button commands are issued once.
 
 Logs record RPC method, component, attempt, elapsed time, and whether the parent
 operation expired. Printer logs include step outcomes, observations of supply/body
